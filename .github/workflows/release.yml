@@ -37,7 +37,20 @@ jobs:
           $proc = Start-Process -FilePath ".\dist\CET-Glass-Lab.exe" -ArgumentList "--self-check" -Wait -PassThru
           if ($proc.ExitCode -ne 0) { throw "frozen self-check failed with $($proc.ExitCode)" }
 
-      - name: Build self-extracting installer
+      - name: Ensure Inno Setup
+        shell: pwsh
+        run: |
+          $paths = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
+            "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+          )
+          if (-not ($paths | Where-Object { Test-Path $_ })) {
+            choco install innosetup --no-progress -y
+          }
+          if (-not ($paths | Where-Object { Test-Path $_ })) { throw "ISCC.exe not found" }
+
+      - name: Build installer
         shell: pwsh
         run: ./installer/make-installer.ps1 -Version "${{ github.event.inputs.tag }}"
 
