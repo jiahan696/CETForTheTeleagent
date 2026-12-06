@@ -33,8 +33,9 @@ jobs:
       - name: Smoke test the frozen executable
         shell: pwsh
         run: |
-          & ".\dist\CET-Glass-Lab.exe" --self-check
-          if ($LASTEXITCODE -ne 0) { throw "frozen self-check failed with $LASTEXITCODE" }
+          # -noconsole builds are GUI-subsystem apps, so $LASTEXITCODE is not set; ask the process.
+          $proc = Start-Process -FilePath ".\dist\CET-Glass-Lab.exe" -ArgumentList "--self-check" -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "frozen self-check failed with $($proc.ExitCode)" }
 
       - name: Build self-extracting installer
         shell: pwsh
