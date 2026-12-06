@@ -30,6 +30,12 @@ jobs:
         shell: pwsh
         run: ./build.ps1
 
+      - name: Smoke test the frozen executable
+        shell: pwsh
+        run: |
+          & ".\dist\CET-Glass-Lab.exe" --self-check
+          if ($LASTEXITCODE -ne 0) { throw "frozen self-check failed with $LASTEXITCODE" }
+
       - name: Build self-extracting installer
         shell: pwsh
         run: ./installer/make-installer.ps1 -Version "${{ github.event.inputs.tag }}"
