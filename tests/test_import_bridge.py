@@ -248,9 +248,10 @@ class TeleAgentDetectTests(unittest.TestCase):
         self.assertEqual(Path(found), fake_exe)
 
     def test_machine_detection_finds_real_client(self) -> None:
-        # 本机安装了 TeleAgent（E:\Program Files\TeleAgent\TeleAgent.exe）
+        # TeleAgent is an optional desktop client; CI runners do not have it.
         found = find_teleagent()
-        self.assertIsNotNone(found, "本机应探测到 TeleAgent 客户端")
+        if found is None:
+            self.skipTest("TeleAgent client is not installed on this machine")
         self.assertTrue(found.is_file())
         self.assertEqual(found.name, "TeleAgent.exe")
 
