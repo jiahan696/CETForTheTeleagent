@@ -60,3 +60,17 @@ desktop.ini
 *.png
 !assets/app_icon.png
 !docs/*.png
+
+# Rules-engine CLI intermediates
+.temp/
+
+# Local source snapshot / bundled ASR model
+cet/
+models/
+
+# local debug artifacts
+_run.out
+_run.err
+_probe*.py
+_probe*.log
+

@@ -4,6 +4,7 @@ flet-cli==1.0.5
 flet-audio==1.0.5
 pypdf==6.21.4
 pillow>=11.0
+reportlab==5.1.2
 pyinstaller==6.22.3
 
 # 精听（听力切割）：本地语音识别，模型不随包分发

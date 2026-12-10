@@ -9,14 +9,16 @@ from ``paper_exam.py`` and the exam never reads the segment cache.
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import flet as ft
 from flet_audio import Audio, AudioState
 
+from ..audio_playback import AudioPlaybackError, PlaybackSession, probe_audio
 from ..listening_jobs import STATE_CANCELLED, STATE_DONE, STATE_ERROR, STATE_RUNNING
-from ..listening_media import MODELS, model_ready
+from ..listening_media import MODELS, model_available
 from ..listening_split import (
     build_document,
     clamp_range,
@@ -61,6 +63,7 @@ from ..theme import (
     pill,
     progress_track,
     text_action,
+    DIALOG_BG,
 )
 from ..utils import fmt_clock
 
@@ -92,6 +95,9 @@ class ListenDrillView:
         self.audio: Audio | None = None
         self._audio_registered = False
         self._audio_src: str | None = None
+        self._audio_error: str | None = None
+        self._playback_session: PlaybackSession | None = None
+        self._audio_path: Path | None = None
         self._paper_id: str | None = None
         self._items: list[dict[str, Any]] = []
         self._document: dict[str, Any] | None = None
@@ -106,6 +112,7 @@ class ListenDrillView:
         self._bar = None
         self._pos_text = None
         self._status_text = None
+        self._audio_error: str | None = None
         self._progress_bar = None
         self._progress_text = None
         self._watching = False
@@ -232,6 +239,51 @@ class ListenDrillView:
         return int(max(320.0, min(1180.0, logical - 36.0)))
 
     def _release_audio(self) -> None:
+        if self._playback_session is not None:
+            try:
+                self._playback_session.release()
+            except Exception:
+                pass
+        self._playback_session = None
+        self.audio = None
+        self._audio_registered = False
+        self._audio_src = None
+        self._playing_range = None
+
+    def on_window_resize(self, width: float) -> None:
+        """Re-lay out when the OS window changes size (DPI makes page.width stale)."""
+        try:
+            width = float(width)
+        except (TypeError, ValueError):
+            return
+        if self._last_width is None:
+            self._last_width = width
+            return
+        if abs(width - self._last_width) > 6:
+            self._last_width = width
+            self.app.rerender()
+
+    def _dpi_scale(self) -> float:
+        """Windows display scale (1.0 / 1.25 / 1.5 …); flet reports physical px."""
+        try:
+            import ctypes
+
+            dpi = ctypes.windll.user32.GetDpiForSystem()
+            if dpi:
+                return max(1.0, dpi / 96.0)
+        except Exception:
+            pass
+        return 1.0
+
+    def _card_width(self) -> int:
+        try:
+            physical = float(self.app.page.width or 1200)
+        except (TypeError, ValueError):
+            physical = 1200.0
+        logical = physical / self._dpi_scale()
+        return int(max(320.0, min(1180.0, logical - 36.0)))
+
+    def _release_audio(self) -> None:
         audio = self.audio
         self.audio = None
         self._audio_registered = False
@@ -277,6 +329,8 @@ class ListenDrillView:
         assert paper is not None
         if self._loaded_id != paper.get("paper", {}).get("id"):
             self._load_items(paper)
+        if os.environ.get("CET_DRILL_AUTOPLAY") and self._items and not self._playing_id:
+            self.app.page.run_task(self._autoplay_probe, self._items[0])
         paper_id = paper.get("paper", {}).get("id") or ""
         job = self.app.listening.job(paper_id)
         if job is not None and job.state == STATE_RUNNING and not self._watching:
@@ -353,7 +407,7 @@ class ListenDrillView:
             actions.append(
                 action_button(
                     "重新分析" if self._items else "开始分析",
-                    icon=ft.Icons.AUTO_AWESOME_ROUNDED,
+                    icon=ft.Icons.INFO_OUTLINE_ROUNDED,
                     height=38,
                     font_size=12.5,
                     on_click=lambda: self._start_analysis(paper),
@@ -408,14 +462,14 @@ class ListenDrillView:
                         [
                             ft.Column(
                                 [
-                                    ft.Text("试卷", size=10, color=FAINT, weight=ft.FontWeight.W_600),
+                                    ft.Text("试卷", size=11, color=FAINT, weight=ft.FontWeight.W_600),
                                     picker,
                                 ],
                                 spacing=2,
                             ),
                             ft.Column(
                                 [
-                                    ft.Text("识别模型", size=10, color=FAINT, weight=ft.FontWeight.W_600),
+                                    ft.Text("识别模型", size=11, color=FAINT, weight=ft.FontWeight.W_600),
                                     model_picker,
                                 ],
                                 spacing=2,
@@ -485,7 +539,7 @@ class ListenDrillView:
                 [
                     ft.Row(
                         [
-                            icon_box(ft.Icons.AUTO_AWESOME_ROUNDED, color=TEAL, bg=TEAL_LIGHT, size=40, icon_size=18),
+                            icon_box(ft.Icons.INFO_OUTLINE_ROUNDED, color=TEAL, bg=TEAL_LIGHT, size=40, icon_size=18),
                             ft.Column(
                                 [
                                     ft.Text("正在分析听力音频", size=14, weight=ft.FontWeight.W_700, color=INK),
@@ -501,9 +555,9 @@ class ListenDrillView:
                     ),
                     self._progress_bar,
                     ft.Text(
-                        "第一次分析会先下载识别模型；分析在后台进行，离开这一页也不会中断。"
+                        "分析在后台进行，离开这一页也不会中断；识别模型已随安装包内置，全程离线。"
                         + (f" 音频总长 {fmt_clock(total)}。" if total else ""),
-                        size=10.5,
+                        size=11.5,
                         color=FAINT,
                     ),
                 ],
@@ -514,8 +568,8 @@ class ListenDrillView:
 
     def _empty_analysis(self, paper: dict[str, Any], job) -> ft.Control:
         model = self.app.store.asr_model()
-        ready = model_ready(model, self.app.store.path.parent)
-        size_hint = "已就绪" if ready else f"约 {MODELS[model]['approx_mb']} MB"
+        ready = model_available(model, self.app.store.path.parent)
+        size_hint = "已就绪（内置）" if ready else "模型文件缺失（重新安装可恢复）"
         error = ""
         if job is not None and job.state == STATE_ERROR:
             error = job.error or "分析失败"
@@ -530,7 +584,7 @@ class ListenDrillView:
                     [
                         action_button(
                             "开始分析",
-                            icon=ft.Icons.AUTO_AWESOME_ROUNDED,
+                            icon=ft.Icons.INFO_OUTLINE_ROUNDED,
                             on_click=lambda: self._start_analysis(paper),
                         ),
                         action_button(
@@ -563,10 +617,10 @@ class ListenDrillView:
         label = item["label"] if item else "未选择条目"
         kind_cn, kind_fg, kind_bg = self._kind_style(item["kind"] if item else "unknown")
         self._bar = progress_track(0, height=6, color=TEAL)
-        self._pos_text = ft.Text("00:00", size=10, color=FAINT)
+        self._pos_text = ft.Text("00:00", size=11, color=FAINT)
         self._status_text = ft.Text(
             "点条目右侧「精听」开始" if item is None else "播放中",
-            size=10,
+            size=11,
             color=FAINT,
         )
         return self._card(
@@ -580,7 +634,7 @@ class ListenDrillView:
                                     ft.Row(
                                         [
                                             ft.Text(label, size=15, weight=ft.FontWeight.W_700, color=INK),
-                                            pill(kind_cn, bg=kind_bg, fg=kind_fg, size=9),
+                                            pill(kind_cn, bg=kind_bg, fg=kind_fg, size=11),
                                         ],
                                         spacing=8,
                                         tight=True,
@@ -605,9 +659,9 @@ class ListenDrillView:
                     ),
                     ft.Row(
                         [
-                            ft.Text("循环本条", size=10, color=MUTED),
+                            ft.Text("循环本条", size=11, color=MUTED),
                             ft.Switch(value=self._loop, on_change=self._on_loop_change),
-                            ft.Text("含题目", size=10, color=MUTED),
+                            ft.Text("含题目", size=11, color=MUTED),
                             ft.Switch(value=self._include_questions, on_change=self._on_include_change),
                             ft.Dropdown(
                                 value=f"{self._speed:g}x",
@@ -693,7 +747,7 @@ class ListenDrillView:
         transcript_lines = [
             ft.Row(
                 [
-                    ft.Text(fmt_clock(float(line.get("start", 0.0))), size=9, color=FAINT, width=42),
+                    ft.Text(fmt_clock(float(line.get("start", 0.0))), size=11, color=FAINT, width=42),
                     ft.Text(
                         str(line.get("text", "")),
                         size=11.5,
@@ -726,9 +780,9 @@ class ListenDrillView:
                                 ),
                             ),
                             ft.Text(item["label"], size=14.5, weight=ft.FontWeight.W_700, color=INK),
-                            pill(kind_cn, bg=kind_bg, fg=kind_fg, size=9),
+                            pill(kind_cn, bg=kind_bg, fg=kind_fg, size=11),
                             *(
-                                [pill("手动", bg="#F1F3F5", fg=MUTED, size=9)]
+                                [pill("手动", bg="#F1F3F5", fg=MUTED, size=11)]
                                 if item.get("source") == "manual"
                                 else []
                             ),
@@ -740,7 +794,7 @@ class ListenDrillView:
                     ),
                     ft.Text(
                         " · ".join(meta_bits),
-                        size=10,
+                        size=11,
                         color=FAINT,
                         width=max(200, self._card_width() - 60),
                     ),
@@ -763,38 +817,38 @@ class ListenDrillView:
                                 "设为起点",
                                 lambda i=item: self._use_playhead(i, "start"),
                                 icon=ft.Icons.FIRST_PAGE_ROUNDED,
-                                size=10.5,
+                                size=11.5,
                             ),
                             text_action(
                                 "设为终点",
                                 lambda i=item: self._use_playhead(i, "end"),
                                 icon=ft.Icons.LAST_PAGE_ROUNDED,
-                                size=10.5,
+                                size=11.5,
                             ),
                             text_action(
                                 "拆分",
                                 lambda i=item: self._split(i),
                                 icon=ft.Icons.CONTENT_CUT_ROUNDED,
-                                size=10.5,
+                                size=11.5,
                             ),
                             text_action(
                                 "合并下一条",
                                 lambda i=item: self._merge(i),
                                 icon=ft.Icons.MERGE_TYPE_ROUNDED,
-                                size=10.5,
+                                size=11.5,
                             ),
                             text_action(
                                 "改名",
                                 lambda i=item: self._rename(i),
                                 icon=ft.Icons.DRIVE_FILE_RENAME_OUTLINE_ROUNDED,
-                                size=10.5,
+                                size=11.5,
                             ),
                             text_action(
                                 "删除",
                                 lambda i=item: self._delete(i),
                                 icon=ft.Icons.DELETE_OUTLINE_ROUNDED,
                                 color=DANGER,
-                                size=10.5,
+                                size=11.5,
                             ),
                         ],
                         spacing=14,
@@ -809,7 +863,7 @@ class ListenDrillView:
                                     [
                                         ft.Text(
                                             f"默认只播正文（到 {fmt_clock(body_end)}），可在上方开「含题目」",
-                                            size=9.5,
+                                            size=11.5,
                                             color=FAINT,
                                         ),
                                         ft.Column(
@@ -835,58 +889,81 @@ class ListenDrillView:
         )
 
     # ---------------------------------------------------------------- playback
-    def _ensure_audio(self, paper: dict[str, Any]) -> Audio | None:
-        source = self.library.audio_path(paper)
-        if source is None:
-            return None
-        if self.audio is not None and self._audio_src == str(source):
-            return self.audio
-        if self.audio is not None:
-            self._release_audio()
-        self.audio = Audio(
-            src=str(source),
-            autoplay=False,
-            volume=0.9,
-            playback_rate=self._speed,
-            on_position_change=self._on_position,
-            on_state_change=self._on_state,
-            on_duration_change=self._on_duration,
+    def _session(self) -> PlaybackSession:
+        """One shared player: mounts the service, waits for it, converts on failure."""
+        if self._playback_session is None:
+            self._playback_session = PlaybackSession(
+                self.app.page,
+                on_position=self._on_position,
+                on_state=self._on_state,
+                on_duration=self._on_duration,
+            )
+        return self._playback_session
+
+    def _audio_diagnostics(self) -> str:
+        path = self._audio_path
+        if path is None:
+            paper = self._current_paper()
+            path = self.library.audio_path(paper) if paper else None
+        if path is None:
+            return "没有找到这套试卷的音频文件。"
+        return self._session().diagnostics(Path(path))
+
+    def _show_audio_diagnostics(self) -> None:
+        self.app.confirm(
+            "音频诊断",
+            self._audio_diagnostics(),
+            confirm_label="知道了",
+            cancel_label="关闭",
+            on_confirm=lambda: None,
         )
-        if not self._audio_registered:
-            self.app.page.services.append(self.audio)
-            self._audio_registered = True
-        self._audio_src = str(source)
-        return self.audio
+
+    async def _autoplay_probe(self, item: dict[str, Any]) -> None:
+        await asyncio.sleep(1.5)
+        print("[probe] autoplay", item.get("label"), flush=True)
+        self._play(item)
 
     def _play(self, item: dict[str, Any], *, from_position: float | None = None) -> None:
         paper = self._current_paper()
         if paper is None:
             return
-        audio = self._ensure_audio(paper)
-        if audio is None:
-            self.app.notify("这套试卷没有音频文件。", "warning")
+        path = self.library.audio_path(paper)
+        if path is None:
+            self._set_status("这套试卷没有音频文件", DANGER)
+            self.app.notify("这套试卷没有音频文件，无法播放。", "warning")
             return
         start, end = playback_range(item, self._include_questions)
         start, end = clamp_range(start, end, self._duration or None)
         if from_position is not None:
             start = min(max(from_position, float(item["start"])), end - 0.5)
+        self._audio_path = Path(path)
         self._playing_id = item.get("id")
         self._playing_range = (start, end)
         self._last_position = start
-        self.app.page.run_task(self._play_async, start)
+        self._set_status("加载中…", FAINT)
+        self.app.page.run_task(self._play_async, start, Path(path))
         self.app.rerender()
 
-    async def _play_async(self, start: float) -> None:
-        audio = self.audio
-        if audio is None:
-            return
+    async def _play_async(self, start: float, path: Path) -> None:
         self._seeking = True
         try:
-            audio.playback_rate = self._speed
-            audio.update()
-            await audio.play(position=ft.Duration(seconds=start))
-        except Exception as exc:
-            self.app.notify(f"播放失败：{exc}", "error")
+            session = self._session()
+            await session.play(path, start, rate=self._speed)
+            self.audio = session.audio
+            self._audio_error = None
+            self._set_status("播放中 · 已转 WAV" if session.used_conversion else ("播放中 · 循环" if self._loop else "播放中"), TEAL)
+        except AudioPlaybackError as exc:
+            self._audio_error = str(exc)
+            self._playing_range = None
+            self._set_status("播放失败", DANGER)
+            self.app.notify(str(exc), "error")
+            self.app.rerender()
+        except Exception as exc:  # never let a player quirk kill the page
+            self._audio_error = f"播放失败：{exc}"
+            self._playing_range = None
+            self._set_status("播放失败", DANGER)
+            self.app.notify(self._audio_error, "error")
+            self.app.rerender()
         finally:
             self._seeking = False
 
@@ -902,13 +979,8 @@ class ListenDrillView:
         self.app.page.run_task(self._stop_async)
 
     async def _stop_async(self) -> None:
-        audio = self.audio
-        if audio is None:
-            return
-        try:
-            await audio.pause()
-        except Exception:
-            pass
+        if self._playback_session is not None:
+            await self._playback_session.stop()
 
     def _step(self, delta: int) -> None:
         index = self._item_position(self._playing_id)
@@ -947,12 +1019,16 @@ class ListenDrillView:
             self.app.page.run_task(self._stop_async)
 
     async def _restart_async(self, start: float) -> None:
-        audio = self.audio
-        if audio is None:
+        path = self._audio_path
+        if path is None:
             return
         self._seeking = True
         try:
-            await audio.play(position=ft.Duration(seconds=start))
+            await self._session().play(path, start, rate=self._speed)
+        except AudioPlaybackError as exc:
+            self._playing_range = None
+            self._audio_error = str(exc)
+            self._set_status("播放失败", DANGER)
         except Exception:
             self._playing_range = None
         finally:
@@ -1007,15 +1083,13 @@ class ListenDrillView:
         model = self.app.store.asr_model()
 
         def launch() -> None:
-            if model_ready(model, self.app.store.path.parent):
+            if model_available(model, self.app.store.path.parent):
                 self._launch_job(paper, model)
                 return
-            self.app.confirm(
-                "需要先下载识别模型",
-                f"模型 {model} 约 {MODELS[model]['approx_mb']} MB，只需下载一次，之后完全离线可用。"
-                f"下载后会在本机 CPU 上转写这套听力。继续吗？",
-                confirm_label="下载并分析",
-                on_confirm=lambda: self._launch_job(paper, model),
+            # 模型既不在本机缓存也不随包可用：报错引导重装，绝不弹下载
+            self.app.notify(
+                "识别模型文件缺失：模型随安装包内置，重新安装 CET-Lab 即可恢复（全程无需联网）。",
+                "error",
             )
 
         if self._items:
@@ -1073,18 +1147,18 @@ class ListenDrillView:
 
         def run() -> None:
             self._release_audio()
-            self.library.delete_imported(paper_id)
+            # v1.3.0：软删除优先（回收站）；内置样卷保持直接删
+            self.app._delete_paper_soft_or_hard(paper)
             self._paper_id = None
             self._items = []
             self._document = None
             self._playing_id = None
             self._stale_reason = None
-            self.app.notify("试卷已删除。", "success")
             self.app.rerender()
 
         self.app.confirm(
             f"删除「{title}」？",
-            "会删除整套试卷目录（含听力音频和切分结果），不可撤销。",
+            "这套试卷将移入回收站（可在设置中恢复；关闭回收站则连同听力音频与切分结果直接删除）。",
             confirm_label="删除试卷",
             danger=True,
             on_confirm=run,
@@ -1146,8 +1220,7 @@ class ListenDrillView:
     def _manual_item(self, paper: dict[str, Any]) -> None:
         if self._items:
             return
-        audio = self._ensure_audio(paper)
-        if audio is None:
+        if self.library.audio_path(paper) is None:
             self.app.notify("这套试卷没有音频文件。", "warning")
             return
         duration = self._duration or 600.0
@@ -1265,7 +1338,7 @@ class ListenDrillView:
 
         dialog = ft.AlertDialog(
             modal=True,
-            bgcolor=ft.Colors.with_opacity(0.97, WHITE),
+            bgcolor=DIALOG_BG,
             shape=ft.RoundedRectangleBorder(radius=22),
             title=ft.Text(title, size=17, weight=ft.FontWeight.W_700, color=INK),
             content=ft.Container(width=340, content=field),
