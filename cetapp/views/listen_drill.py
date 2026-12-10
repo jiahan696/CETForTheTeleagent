@@ -948,10 +948,16 @@ class ListenDrillView:
         self._seeking = True
         try:
             session = self._session()
-            await session.play(path, start, rate=self._speed)
+            end = self._playing_range[1] if self._playing_range else None
+            await session.play(path, start, rate=self._speed, end_sec=end)
             self.audio = session.audio
             self._audio_error = None
-            self._set_status("播放中 · 已转 WAV" if session.used_conversion else ("播放中 · 循环" if self._loop else "播放中"), TEAL)
+            if session.used_fallback:
+                self._set_status("播放中 · 兼容模式", TEAL)
+            elif session.used_conversion:
+                self._set_status("播放中 · 已转 WAV", TEAL)
+            else:
+                self._set_status("播放中 · 循环" if self._loop else "播放中", TEAL)
         except AudioPlaybackError as exc:
             self._audio_error = str(exc)
             self._playing_range = None
@@ -1024,7 +1030,8 @@ class ListenDrillView:
             return
         self._seeking = True
         try:
-            await self._session().play(path, start, rate=self._speed)
+            end = self._playing_range[1] if self._playing_range else None
+            await self._session().play(path, start, rate=self._speed, end_sec=end)
         except AudioPlaybackError as exc:
             self._playing_range = None
             self._audio_error = str(exc)

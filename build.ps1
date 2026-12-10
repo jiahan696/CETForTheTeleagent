@@ -23,8 +23,8 @@ flet pack main.py `
     --name "CET-Glass-Lab" `
     --product-name "CET Glass Lab" `
     --file-description "大学英语四六级全真模考系统" `
-    --product-version "1.4.6" `
-    --file-version "1.4.6.0" `
+    --product-version "1.4.7" `
+    --file-version "1.4.7.0" `
     --company-name "CET Glass Lab" `
     --copyright "Copyright (c) 2026 CET Glass Lab" `
     --icon "assets/app.ico" `

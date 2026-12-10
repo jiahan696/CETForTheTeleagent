@@ -1567,6 +1567,13 @@ class PaperExamView:
             self.app.page.run_task(self._pause_audio_async)
 
     async def _pause_audio_async(self) -> None:
+        session = getattr(self, "_audio_fallback_session", None)
+        if session is not None:
+            try:
+                await session.stop()
+            except Exception:
+                pass
+            self._audio_fallback_session = None
         if self.audio is not None:
             try:
                 await self.audio.pause()
@@ -1655,14 +1662,47 @@ class PaperExamView:
         try:
             await self.audio.play()
         except Exception as exc:
+            if await self._play_audio_fallback():
+                return
             self._audio_started = False
             if self._audio_status_text is not None:
-                self._audio_status_text.value = f"音频播放失败：{exc}"
+                from ..audio_fallback import audio_output_hint
+
+                self._audio_status_text.value = f"音频播放失败：{exc}。{audio_output_hint()}"
                 self._audio_status_text.color = DANGER
                 try:
                     self.app.page.update()
                 except Exception:
                     pass
+
+    async def _play_audio_fallback(self) -> bool:
+        """VM / 无 Media Foundation 环境：用 winmm 播放整段 WAV。"""
+        source = self._audio_source()
+        if not source:
+            return False
+        try:
+            from pathlib import Path
+
+            from ..audio_playback import PlaybackSession
+
+            session = PlaybackSession(
+                self.app.page,
+                on_position=self._on_audio_position,
+                on_state=self._on_audio_state,
+                on_duration=self._on_audio_duration,
+            )
+            self._audio_fallback_session = session
+            await session.play_fallback(Path(source), 0.0)
+            if self._audio_status_text is not None:
+                self._audio_status_text.value = "听力播放中 · 兼容模式（无需媒体组件）"
+                self._audio_status_text.color = TEAL
+                try:
+                    self.app.page.update()
+                except Exception:
+                    pass
+            return True
+        except Exception:
+            return False
 
     def _on_audio_duration(self, e) -> None:
         duration = getattr(e, "duration", None)

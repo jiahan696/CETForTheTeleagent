@@ -31,6 +31,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from .audio_fallback import fallback_player, slice_wav
+
 PLAY_TIMEOUT_SEC = 12.0
 START_CONFIRM_SEC = 4.0
 MOUNT_TIMEOUT_SEC = 6.0
@@ -201,6 +203,7 @@ class PlaybackSession:
         self.audio: Any = None
         self.source: str | None = None
         self.used_conversion = False
+        self.used_fallback = False
         self.info: AudioInfo | None = None
         self._loaded = asyncio.Event()
         self._started = asyncio.Event()
@@ -301,7 +304,9 @@ class PlaybackSession:
         return str(wav)
 
     # ------------------------------------------------------------------ play
-    async def play(self, path: Path, start_sec: float, *, rate: float = 1.0) -> None:
+    async def play(
+        self, path: Path, start_sec: float, *, rate: float = 1.0, end_sec: float | None = None
+    ) -> None:
         """Start playback and confirm it really began.
 
         ``Audio.play()`` sometimes never returns even though audio is running, so
@@ -309,6 +314,10 @@ class PlaybackSession:
         state/position events. Only a lack of any event triggers conversion.
         """
         path = Path(path)
+        if os.environ.get("CET_AUDIO_FORCE_FALLBACK"):
+            self.info = probe_audio(path)
+            await self._play_with_winsound(path, start_sec, rate=rate, end_sec=end_sec)
+            return
         errors: list[BaseException] = []
         for attempt in range(2):
             try:
@@ -352,7 +361,80 @@ class PlaybackSession:
                 except Exception as exc:
                     errors.append(exc)
                     break
+        try:
+            await self._play_with_winsound(path, start_sec, rate=rate, end_sec=end_sec)
+            return
+        except Exception as exc:
+            errors.append(exc)
         raise AudioPlaybackError(error_message(errors[-1] if errors else None, self.info, path))
+
+    async def play_fallback(
+        self, path: Path, start_sec: float = 0.0, *, end_sec: float | None = None, rate: float = 1.0
+    ) -> None:
+        """Play through winmm even when the flet player is unusable (VM / no MF)."""
+        self.info = probe_audio(path)
+        await self._play_with_winsound(path, start_sec, rate=rate, end_sec=end_sec)
+
+    async def _play_with_winsound(
+        self, path: Path, start_sec: float, *, rate: float, end_sec: float | None
+    ) -> None:
+        """Last resort: decode a WAV slice and play it through winmm.
+
+        Progress is polled on the page's event loop — updating controls from the
+        audio thread deadlocks a frozen Flet app.
+        """
+        wav, duration = await asyncio.to_thread(
+            slice_wav, path, start_sec, end_sec, speed=rate
+        )
+        total = float(self.info.duration_ms) / 1000.0 if self.info else (end_sec or start_sec + duration)
+        player = fallback_player(
+            on_position=self._callbacks[0],
+            on_state=self._callbacks[1],
+        )
+        self._cancel_fallback_watch()
+        # make the UI aware of the real duration before progress starts
+        try:
+            import flet as ft
+
+            self._callbacks[2](
+                type("AudioEvent", (), {"duration": ft.Duration(milliseconds=int(total * 1000))})()
+            )
+        except Exception:
+            pass
+        player.play(wav, duration, offset=start_sec)
+        self.used_fallback = True
+        self._fallback_active = True
+        self._fallback_task = asyncio.create_task(self._watch_fallback(player, start_sec))
+
+    def _cancel_fallback_watch(self) -> None:
+        task = getattr(self, "_fallback_task", None)
+        self._fallback_task = None
+        if task is not None and not task.done():
+            try:
+                task.cancel()
+            except Exception:
+                pass
+
+    async def _watch_fallback(self, player: Any, start_sec: float) -> None:
+        """Emit position/state events from the event loop while winmm plays."""
+        on_position, on_state, _on_duration = self._callbacks
+        try:
+            from flet_audio import AudioState
+
+            playing = type("AudioEvent", (), {"state": AudioState.PLAYING})()
+            on_state(playing)
+            while True:
+                await asyncio.sleep(0.1)
+                on_position(type("AudioEvent", (), {"position": player.position_ms})())
+                if player.finished:
+                    break
+            on_state(type("AudioEvent", (), {"state": AudioState.COMPLETED})())
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
+        finally:
+            self._fallback_active = False
 
     async def pause(self) -> None:
         if self.audio is None:
@@ -363,6 +445,7 @@ class PlaybackSession:
             pass
 
     async def stop(self) -> None:
+        self._stop_fallback()
         if self.audio is None:
             return
         try:
@@ -371,7 +454,17 @@ class PlaybackSession:
             pass
 
     def release(self) -> None:
+        self._stop_fallback()
         self._release_current()
+
+    def _stop_fallback(self) -> None:
+        self._cancel_fallback_watch()
+        player = fallback_player(on_position=lambda e: None, on_state=lambda e: None)
+        try:
+            player.stop()
+        except Exception:
+            pass
+        self.used_fallback = False
 
     def diagnostics(self, path: Path) -> str:
         info = self.info or probe_audio(path)
