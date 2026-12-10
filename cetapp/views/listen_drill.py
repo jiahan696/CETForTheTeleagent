@@ -18,6 +18,7 @@ from flet_audio import Audio, AudioState
 
 from ..audio_playback import AudioPlaybackError, PlaybackSession, probe_audio
 from ..listening_jobs import STATE_CANCELLED, STATE_DONE, STATE_ERROR, STATE_RUNNING
+from ..listening_questions import format_option, questions_for_item
 from ..listening_media import MODELS, model_available
 from ..listening_split import (
     build_document,
@@ -102,6 +103,8 @@ class ListenDrillView:
         self._items: list[dict[str, Any]] = []
         self._document: dict[str, Any] | None = None
         self._loop = True
+        self._show_questions = True
+        self._bar_dragging = False
         self._include_questions = False
         self._speed = 1.0
         self._playing_id: str | None = None
@@ -527,6 +530,9 @@ class ListenDrillView:
                 )
             )
         blocks.append(self._player(paper))
+        panel = self._questions_panel(paper)
+        if panel is not None:
+            blocks.append(panel)
         blocks.extend(self._item_card(paper, item) for item in self._items)
         return ft.Column(blocks, spacing=12)
 
@@ -616,7 +622,16 @@ class ListenDrillView:
         item = self._item_by_id(self._playing_id)
         label = item["label"] if item else "未选择条目"
         kind_cn, kind_fg, kind_bg = self._kind_style(item["kind"] if item else "unknown")
-        self._bar = progress_track(0, height=6, color=TEAL)
+        self._bar = ft.Slider(
+            min=0,
+            max=1,
+            value=0,
+            active_color=TEAL,
+            inactive_color=ft.Colors.with_opacity(0.22, INK),
+            on_change_start=lambda _e: setattr(self, "_bar_dragging", True),
+            on_change=self._on_bar_change,
+            on_change_end=self._on_bar_commit,
+        )
         self._pos_text = ft.Text("00:00", size=11, color=FAINT)
         self._status_text = ft.Text(
             "点条目右侧「精听」开始" if item is None else "播放中",
@@ -663,6 +678,8 @@ class ListenDrillView:
                             ft.Switch(value=self._loop, on_change=self._on_loop_change),
                             ft.Text("含题目", size=11, color=MUTED),
                             ft.Switch(value=self._include_questions, on_change=self._on_include_change),
+                            ft.Text("题目选项", size=11, color=MUTED),
+                            ft.Switch(value=self._show_questions, on_change=self._on_questions_change),
                             ft.Dropdown(
                                 value=f"{self._speed:g}x",
                                 width=86,
@@ -681,6 +698,82 @@ class ListenDrillView:
                 spacing=8,
             ),
             padding=16,
+        )
+
+    def _on_questions_change(self, event) -> None:
+        self._show_questions = bool(event.control.value)
+        self.app.rerender()
+
+    def _on_bar_change(self, event) -> None:
+        self._bar_dragging = True
+        if self._playing_range and self._pos_text is not None:
+            start, end = self._playing_range
+            span = max(0.001, end - start)
+            self._pos_text.value = f"{fmt_clock(float(event.control.value) * span)} / {fmt_clock(span)}"
+            try:
+                self._pos_text.update()
+            except Exception:
+                pass
+
+    def _on_bar_commit(self, event) -> None:
+        self._bar_dragging = False
+        if not self._playing_range:
+            return
+        start, end = self._playing_range
+        span = max(0.001, end - start)
+        target = start + float(event.control.value) * span
+        self.app.page.run_task(self._seek_async, target)
+
+    async def _seek_async(self, position: float) -> None:
+        session = self._playback_session
+        if session is None:
+            return
+        self._seeking = True
+        try:
+            await session.seek(position)
+            self._last_position = position
+            if self._playing_range:
+                self._render_progress(position, *self._playing_range)
+        except Exception as exc:
+            self.app.notify(f"拖动失败：{exc}", "error")
+        finally:
+            self._seeking = False
+
+    def _questions_panel(self, paper: dict[str, Any]) -> ft.Control | None:
+        if not self._show_questions:
+            return None
+        item = self._item_by_id(self._playing_id)
+        if item is None and self._items:
+            item = self._items[0]
+        if item is None:
+            return None
+        questions = questions_for_item(paper, item)
+        title = ft.Text(
+            f"题目与选项 · {item.get('label', '')}",
+            size=12,
+            weight=ft.FontWeight.W_700,
+            color=INK,
+        )
+        if not questions:
+            body: list[ft.Control] = [
+                ft.Text("这段音频没有可对应的题目（或原文里没有读出题号）。", size=11, color=FAINT)
+            ]
+        else:
+            body = []
+            for question in questions:
+                number = question.get("number") or question.get("id") or ""
+                stem = str(question.get("question") or "").strip()
+                body.append(
+                    ft.Text(f"{number}. {stem}", size=11.5, weight=ft.FontWeight.W_600, color=INK)
+                )
+                for index, option in enumerate(question.get("options") or []):
+                    body.append(
+                        ft.Text(format_option(index, str(option)), size=11, color=MUTED)
+                    )
+                body.append(ft.Container(height=2))
+        return self._card(
+            ft.Column([title, *body], spacing=3, scroll=ft.ScrollMode.AUTO),
+            padding=14,
         )
 
     def _transport_buttons(self) -> list[ft.Control]:
@@ -981,7 +1074,9 @@ class ListenDrillView:
             self.app.notify("先选一个条目。", "info")
 
     def _stop(self) -> None:
-        self._playing_range = None
+        item = self._item_by_id(self._playing_id)
+        label = item.get("label") if item else ""
+        self._set_status(f"已停止：{label}" if label else "已停止", FAINT)
         self.app.page.run_task(self._stop_async)
 
     async def _stop_async(self) -> None:
@@ -1019,9 +1114,8 @@ class ListenDrillView:
             self.app.page.run_task(self._restart_async, start)
         else:
             self._playing_range = None
-            item = self._item_by_id(self._playing_id)
-            name = item["label"] if item else "本条"
-            self._set_status(f"「{name}」播放完毕", SUCCESS)
+            self._playing_id = None
+            self._set_status("本条播放完毕", SUCCESS)
             self.app.page.run_task(self._stop_async)
 
     async def _restart_async(self, start: float) -> None:
@@ -1058,7 +1152,7 @@ class ListenDrillView:
     def _render_progress(self, position: float, start: float, end: float) -> None:
         span = max(0.001, end - start)
         ratio = min(1.0, max(0.0, (position - start) / span))
-        if self._bar is not None:
+        if self._bar is not None and not self._bar_dragging:
             self._bar.value = ratio
             try:
                 self._bar.update()

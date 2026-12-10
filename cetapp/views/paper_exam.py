@@ -583,8 +583,6 @@ class PaperExamView:
             spacing=0,
             expand=True,
         )
-        if self._section_key() == "listening":
-            self.app.page.run_task(self._play_audio_once)
         return screen
 
     def _section_key(self) -> str:
@@ -728,8 +726,6 @@ class PaperExamView:
             self._tabs_host.content = self._section_tabs()
         if self._content_host is not None:
             self._content_host.content = self._section_content()
-        if key == "listening":
-            self.app.page.run_task(self._play_audio_once)
         try:
             self.app.page.update()
         except Exception:
@@ -1605,8 +1601,15 @@ class PaperExamView:
     def _audio_bar_control(self) -> ft.Control:
         self._audio_bar = progress_track(0, height=6, color=TEAL)
         self._audio_position_text = ft.Text("00:00", size=11, color=FAINT)
+        self._audio_start_button = ft.FilledButton(
+            "开始播放听力",
+            icon=ft.Icons.PLAY_ARROW_ROUNDED,
+            height=34,
+            on_click=lambda _e: self.app.page.run_task(self._play_audio_once),
+            disabled=bool(self._audio_started) or self._audio_source() is None,
+        )
         self._audio_status_text = ft.Text(
-            "进入听力后自动播放，播放期间不可暂停" if self._audio_source() else "本试卷未提供听力音频",
+            "点击「开始播放听力」开始（播放期间不可暂停）" if self._audio_source() else "本试卷未提供听力音频",
             size=11,
             color=WARNING if self._audio_source() else FAINT,
             weight=ft.FontWeight.W_600,
@@ -1630,10 +1633,10 @@ class PaperExamView:
                                 spacing=0,
                                 expand=True,
                             ),
+                            self._audio_start_button,
                             self._audio_position_text,
                             ft.Text("/", size=11, color=FAINT),
                             self._audio_duration_text,
-                            pill("不可暂停", bg=WARNING_BG, fg=WARNING, size=11),
                         ],
                         spacing=8,
                         vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -1652,6 +1655,12 @@ class PaperExamView:
         if self.audio is None or self._audio_started:
             return
         self._audio_started = True
+        if self._audio_start_button is not None:
+            try:
+                self._audio_start_button.disabled = True
+                self._audio_start_button.update()
+            except Exception:
+                pass
         if self._audio_status_text is not None:
             self._audio_status_text.value = "听力播放中 · 不可暂停"
             self._audio_status_text.color = TEAL

@@ -23,8 +23,8 @@ flet pack main.py `
     --name "CET-Glass-Lab" `
     --product-name "CET Glass Lab" `
     --file-description "大学英语四六级全真模考系统" `
-    --product-version "1.4.7" `
-    --file-version "1.4.7.0" `
+    --product-version "1.4.8" `
+    --file-version "1.4.8.0" `
     --company-name "CET Glass Lab" `
     --copyright "Copyright (c) 2026 CET Glass Lab" `
     --icon "assets/app.ico" `
@@ -92,4 +92,5 @@ Write-Host "Model bundled -> $modelDst"
 
 $size = [math]::Round((Get-Item "dist\CET-Glass-Lab.exe").Length / 1MB, 1)
 Write-Host "Done: dist\CET-Glass-Lab.exe ($($size) MB)" -ForegroundColor Green
+
 

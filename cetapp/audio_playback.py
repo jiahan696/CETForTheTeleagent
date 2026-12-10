@@ -204,6 +204,9 @@ class PlaybackSession:
         self.source: str | None = None
         self.used_conversion = False
         self.used_fallback = False
+        self._last_fallback_path: Path | None = None
+        self._last_fallback_rate: float = 1.0
+        self._last_fallback_end: float | None = None
         self.info: AudioInfo | None = None
         self._loaded = asyncio.Event()
         self._started = asyncio.Event()
@@ -383,6 +386,12 @@ class PlaybackSession:
         Progress is polled on the page's event loop — updating controls from the
         audio thread deadlocks a frozen Flet app.
         """
+        if self.audio is not None:
+            try:
+                await asyncio.wait_for(self.audio.stop(), timeout=3)
+            except Exception:
+                pass
+            self._release_current()
         wav, duration = await asyncio.to_thread(
             slice_wav, path, start_sec, end_sec, speed=rate
         )
@@ -401,6 +410,9 @@ class PlaybackSession:
             )
         except Exception:
             pass
+        self._last_fallback_path = Path(path)
+        self._last_fallback_rate = rate
+        self._last_fallback_end = end_sec
         player.play(wav, duration, offset=start_sec)
         self.used_fallback = True
         self._fallback_active = True
@@ -436,6 +448,25 @@ class PlaybackSession:
         finally:
             self._fallback_active = False
 
+    async def seek(self, position_sec: float) -> None:
+        """Jump inside the current item (works for both playback engines)."""
+        if self._fallback_active:
+            path = self._last_fallback_path
+            if path is None:
+                return
+            await self._play_with_winsound(
+                path, position_sec, rate=self._last_fallback_rate, end_sec=self._last_fallback_end
+            )
+            return
+        if self.audio is None:
+            return
+        try:
+            await asyncio.wait_for(
+                self.audio.seek(position=_duration_from_seconds(position_sec)), timeout=5
+            )
+        except Exception:
+            pass
+
     async def pause(self) -> None:
         if self.audio is None:
             return
@@ -446,12 +477,16 @@ class PlaybackSession:
 
     async def stop(self) -> None:
         self._stop_fallback()
-        if self.audio is None:
+        audio = self.audio
+        if audio is None:
             return
-        try:
-            await asyncio.wait_for(self.audio.stop(), timeout=5)
-        except Exception:
-            pass
+        for action in ("stop", "pause"):
+            try:
+                await asyncio.wait_for(getattr(audio, action)(), timeout=4)
+            except Exception:
+                pass
+        # dropping the service guarantees the engine cannot keep playing
+        self._release_current()
 
     def release(self) -> None:
         self._stop_fallback()
