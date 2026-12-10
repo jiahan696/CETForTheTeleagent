@@ -91,5 +91,18 @@ class MessageTests(unittest.TestCase):
         self.assertIn("不存在", message)
 
 
+class SessionTests(unittest.TestCase):
+    def test_seek_state_initialised(self) -> None:
+        session = ap.PlaybackSession(
+            page=None,
+            on_position=lambda e: None,
+            on_state=lambda e: None,
+            on_duration=lambda e: None,
+        )
+        self.assertFalse(session._fallback_active)
+        self.assertIsNone(session._fallback_task)
+        self.assertFalse(session.used_fallback)
+
+
 if __name__ == "__main__":
     unittest.main()

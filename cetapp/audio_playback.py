@@ -204,6 +204,8 @@ class PlaybackSession:
         self.source: str | None = None
         self.used_conversion = False
         self.used_fallback = False
+        self._fallback_active = False
+        self._fallback_task = None
         self._last_fallback_path: Path | None = None
         self._last_fallback_rate: float = 1.0
         self._last_fallback_end: float | None = None
