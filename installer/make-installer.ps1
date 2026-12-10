@@ -13,6 +13,10 @@ if (-not $OutDir) { $OutDir = Join-Path $PSScriptRoot "out" }
 $OutDir = [System.IO.Path]::GetFullPath($OutDir)
 if (-not (Test-Path $ExePath)) { throw "missing executable: $ExePath" }
 if (-not (Test-Path $IconPath)) { throw "missing icon: $IconPath" }
+$modelDir = Join-Path (Split-Path -Parent $ExePath) "models"
+if (-not (Test-Path $modelDir)) {
+    throw "missing bundled ASR model: $modelDir (run build.ps1, it copies models\ into dist\)"
+}
 
 $ver = $Version.TrimStart("v")
 $iss = Join-Path $PSScriptRoot "CETForTheTele.iss"
