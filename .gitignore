@@ -74,3 +74,9 @@ _run.err
 _probe*.py
 _probe*.log
 
+
+# local helpers
+_proxy.*
+_publish_*.py
+_wait_ci_*.py
+_release_notes_*.md
