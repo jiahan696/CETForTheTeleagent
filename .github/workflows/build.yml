@@ -24,6 +24,31 @@ jobs:
       - name: Install dependencies
         run: python -m pip install --upgrade pip -r requirements.txt
 
+      - name: Fetch ASR model
+        shell: pwsh
+        run: |
+          $dir = "models/faster-whisper-base.en"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $mirrors = @(
+            "https://huggingface.co/Systran/faster-whisper-base.en/resolve/main",
+            "https://hf-mirror.com/Systran/faster-whisper-base.en/resolve/main"
+          )
+          foreach ($name in @("model.bin", "config.json", "tokenizer.json", "vocabulary.txt")) {
+            $ok = $false
+            foreach ($base in $mirrors) {
+              try {
+                Invoke-WebRequest -Uri "$base/$name" -OutFile (Join-Path $dir $name) -MaximumRetryCount 3 -RetryIntervalSec 5 -TimeoutSec 900
+                $ok = $true
+                break
+              } catch {
+                Write-Host "mirror failed for $name : $_"
+              }
+            }
+            if (-not $ok) { throw "model download failed: $name" }
+          }
+          $size = (Get-Item (Join-Path $dir "model.bin")).Length
+          if ($size -ne 145216508) { throw "model.bin size mismatch: $size" }
+
       - name: Build executable
         shell: pwsh
         run: powershell -ExecutionPolicy Bypass -File .\build.ps1
