@@ -121,3 +121,12 @@ class Tunnel(socketserver.BaseRequestHandler):
 class Server(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
+
+
+if __name__ == "__main__":
+    server = Server((LISTEN_HOST, LISTEN_PORT), Tunnel)
+    print(f"proxy listening on {LISTEN_HOST}:{LISTEN_PORT}", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
