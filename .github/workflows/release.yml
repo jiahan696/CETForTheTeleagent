@@ -32,6 +32,16 @@ jobs:
       - name: Install dependencies
         run: python -m pip install --upgrade pip -r requirements.txt
 
+      - name: Fetch ASR model
+        shell: pwsh
+        run: |
+          $dir = "models/faster-whisper-base.en"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $base = "https://hf-mirror.com/Systran/faster-whisper-base.en/resolve/main"
+          foreach ($name in @("model.bin", "config.json", "tokenizer.json", "vocabulary.txt")) {
+            Invoke-WebRequest -Uri "$base/$name" -OutFile (Join-Path $dir $name) -MaximumRetryCount 5 -RetryIntervalSec 5
+          }
+          if ((Get-Item (Join-Path $dir "model.bin")).Length -ne 145216508) { throw "model.bin size mismatch" }
       - name: Build executable
         shell: pwsh
         run: ./build.ps1
